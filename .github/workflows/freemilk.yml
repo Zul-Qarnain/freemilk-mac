@@ -1,0 +1,99 @@
+name: FreeMilk on a real Mac
+
+# Runs the genuine FreeMilk macOS app on a free GitHub Actions arm64 macOS 26
+# runner and exposes its screen through noVNC so it can be used from Linux.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "How long to keep the Mac alive (max 340)"
+        required: false
+        default: "90"
+
+concurrency:
+  group: freemilk-mac
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 350
+    steps:
+      - name: Show machine
+        run: |
+          sw_vers
+          uname -m
+          system_profiler SPHardwareDataType | head -12
+
+      - name: Install FreeMilk
+        run: |
+          set -eux
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/FreeMilk.dmg \
+            https://freemilk-mac-updates-682587638607.us-west1.run.app/mac/FreeMilk_2_4_0_1179.dmg
+          hdiutil attach /tmp/FreeMilk.dmg -nobrowse -quiet
+          cp -R /Volumes/FreeMilk/FreeMilk.app /Applications/
+          hdiutil detach /Volumes/FreeMilk -quiet || true
+          xattr -dr com.apple.quarantine /Applications/FreeMilk.app || true
+          codesign -dv /Applications/FreeMilk.app 2>&1 | head -6 || true
+
+      - name: Turn on screen sharing
+        continue-on-error: true
+        run: |
+          set -x
+          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+            -activate -configure -access -on -restart -agent -privs -all \
+            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw milkshake1 || true
+          sleep 3
+          sudo lsof -nP -iTCP:5900 -sTCP:LISTEN || echo "5900_not_listening"
+
+      - name: Launch FreeMilk
+        run: |
+          caffeinate -dimsu &
+          open -a /Applications/FreeMilk.app || true
+          sleep 30
+          mkdir -p /tmp/shots
+          screencapture -x /tmp/shots/freemilk-1.png || true
+          pgrep -fl FreeMilk || true
+
+      - name: Serve noVNC through Cloudflare
+        run: |
+          set -eux
+          if ! sudo lsof -nP -iTCP:5900 -sTCP:LISTEN >/dev/null 2>&1; then
+            echo "Screen sharing is not listening; starting it again"
+            sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
+              -activate -configure -access -on -restart -agent -privs -all \
+              -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw milkshake1 || true
+            sleep 5
+          fi
+          python3 -m venv /tmp/vnc
+          /tmp/vnc/bin/pip -q install websockify
+          git clone -q --depth 1 https://github.com/novnc/noVNC /tmp/novnc
+          curl -fsSL -o /tmp/cf.tgz https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
+          tar -xzf /tmp/cf.tgz -C /tmp
+          nohup /tmp/vnc/bin/websockify --web /tmp/novnc 6080 127.0.0.1:5900 >/tmp/websockify.log 2>&1 &
+          sleep 4
+          nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate >/tmp/cloudflared.log 2>&1 &
+          for i in $(seq 1 30); do
+            if grep -qo 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log; then break; fi
+            sleep 2
+          done
+          echo "================ OPEN THIS IN YOUR BROWSER ================"
+          grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log | head -1
+          echo "VNC password: milkshake1"
+          echo "=========================================================="
+          cat /tmp/cloudflared.log | tail -20
+          screencapture -x /tmp/shots/freemilk-2.png || true
+
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freemilk-screenshots
+          path: /tmp/shots/*.png
+          if-no-files-found: warn
+
+      - name: Keep the Mac alive
+        run: |
+          echo "Session alive. Stop this run in the Actions tab to end it."
+          sleep 20400
