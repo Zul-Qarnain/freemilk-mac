@@ -1,64 +1,65 @@
-# Running real FreeMilk from CachyOS — findings
+# Running real FreeMilk from CachyOS — evidence
 
-## 1. Is there a Linux build, or any way to execute the app locally?
-
-No, and I checked every build they have published.
+## 1. Can the app run locally on Linux? No.
 
 | Check | Result |
 |---|---|
-| `Milq` / FreeMilk docs | iPhone + Mac only (`docs.milq.ai`); no web or Linux product |
-| FreeMilk 2.4.0 (1179) DMG | Mach-O **thin arm64**, `LSMinimumSystemVersion 26.0` |
-| FreeMilk 2.3.0 (1070) | thin arm64 |
-| FreeMilk 2.2.1 (1035) | thin arm64 |
-| FreeMilk 2.2.0 (1009) | thin arm64 |
+| Docs (`docs.milq.ai`) | iPhone + Mac only; no web or Linux product |
+| FreeMilk 2.4.0 (1179) | Mach-O **thin arm64**, `LSMinimumSystemVersion 26.0` |
+| 2.3.0, 2.2.1, 2.2.0 | thin arm64 |
 | Full Sparkle appcast | 8 builds, every one `minimumSystemVersion 26.0` |
-| x86_64 slice anywhere | none — only Sparkle's helper framework |
-| Darling (macOS ABI on Linux) | implements the **x86_64** ABI, not arm64, and no SwiftUI/AppKit app support |
-| macOS VM on x86 KVM | can boot macOS 26 x86_64, but Rosetta does not translate arm64 → x86_64 |
-| Apple silicon emulation | no public boot firmware; QEMU/TCG cannot boot Apple Silicon macOS |
+| x86_64 slice | none anywhere in the app |
+| Darling | x86_64 macOS ABI only; no arm64, no SwiftUI |
+| macOS VM on x86 KVM | Rosetta does not translate arm64 → x86_64 |
+| Apple-silicon emulation | no bootable public firmware; QEMU cannot boot it |
 
-So the app cannot execute on this PC, or on any x86 host, by any current method.
+## 2. Can a Linux client use their backend? No.
 
-## 2. Could a Linux client talk to FreeMilk's own backend instead?
+`https://api.milq.ai` (FastAPI) is reachable, but every real route answers:
 
-That was the promising route. Their API is reachable from here (earlier
-requests failed only because Cloudflare rejects curl's default User-Agent).
+```
+POST /auth/google   403 {"detail":"This client is not supported. Please use the Milq iOS app."}
+POST /auth/apple    403 same
+POST /auth/refresh  403 same
+GET  /auth/me       403 same
+GET/POST /projects  403 same
+POST /chats         403 same
+```
 
-Live endpoints discovered on `https://api.milq.ai` (FastAPI):
+Wrong methods return 405, so the routes exist. Spoofing the CFNetwork UA,
+`X-Ios-Bundle-Identifier`, `x-api-key`, `X-Firebase-AppCheck`, `X-Client` all
+still 403. The binary links **FirebaseAppCheck**, **DeviceCheck**, **App Attest**
+and contains `milq_device_check` / `milq_proxy_prepare`; `Info.plist` pins
+`MILQ_API_BASE_URL=https://api.milq.ai`. The gate is Apple hardware attestation,
+which cannot be forged off-device.
 
-| Method | Path | Response |
-|---|---|---|
-| POST | `/auth/google` | `403 This client is not supported. Please use the Milq iOS app.` |
-| POST | `/auth/apple` | same 403 |
-| POST | `/auth/refresh` | same 403 |
-| GET | `/auth/me` | same 403 |
-| GET/POST | `/projects` | same 403 |
-| POST | `/chats` | same 403 |
-| GET | `/auth/google` | `405` (route exists, wrong method) |
+## 3. What works: the real app on real Apple silicon, streamed
 
-The gate is not the User-Agent and not an API key. I spoofed the app's
-`CFNetwork/3826` UA, `X-Ios-Bundle-Identifier`, `x-api-key`,
-`X-Firebase-AppCheck`, `X-Client` — all still 403. The binary contains
-`FirebaseAppCheck`, `DeviceCheck`, `App Attest`, `milq_device_check` and
-`milq_proxy_prepare`, and `Info.plist` pins `MILQ_API_BASE_URL=https://api.milq.ai`.
+Free `macos-26` GitHub runners are Apple silicon (VirtualMac2,1) with SIP
+disabled, so the whole toolchain is available for free.
 
-Conclusion: server-side client attestation. A Linux client cannot authenticate
-without forging Apple hardware attestation, which is not feasible.
+Verified in this session:
 
-## 3. What does work: the real app on a real Mac, streamed to Linux
+| Claim | Evidence |
+|---|---|
+| Real FreeMilk 2.4.0 runs | `freemilk-1.png` artifact — sign-in screen, version 2.4.0 |
+| Screen reaches Linux | live MJPEG over Cloudflare tunnel, 55–65 KB/frame at 8 fps |
+| Accessibility grant works | injector prints `accessibility-granted`; TCC rows written |
+| Mouse injection works | click on "Sign in with Google" opened `accounts.google.com` in Safari |
+| HID keyboard injection fails in the VM | Cmd+L + typed text left the address field untouched |
+| Fix applied | keys posted to the frontmost pid, verified via `AXValue`, System Events fallback |
 
-Proof (screenshot from the run): FreeMilk **2.4.0**, genuine app, running on an
-Apple silicon `macos-26` runner.
+### Why not VNC
+macOS 26 dropped the legacy VNC password path and only offers Apple's ARD/DH
+security type, which noVNC cannot speak (the connection drops right after the
+version exchange). The bridge avoids the whole problem: MJPEG for pixels,
+CoreGraphics for input.
 
-`freemilk-linux.sh` boots that Mac, installs the DMG from FreeMilk's own Sparkle
-feed, launches the app, and serves its screen through noVNC behind a Cloudflare
-tunnel. Open the link, connect, sign in with Google inside the remote screen.
+## 4. Limits
 
-### Caveats
-- Ephemeral: the Mac is destroyed when the job ends (max ~6 h). Use FreeMilk
-  Drive to keep projects.
-- GitHub Actions is meant for CI; using it as an interactive desktop is outside
-  their acceptable use policy. Fine for experiments, not for daily work.
-- For daily use, rent an Apple silicon Mac (Scaleway ~€0.10/h, MacinCloud
-  pay-as-you-go, MacStadium, AWS `mac2` with 24 h minimum) and connect from
-  CachyOS with Remmina/`vncviewer` or `ssh -L 5900:localhost:5900`.
+- The Mac is destroyed when the job ends (max ~6 h; the workflow keeps ~5 h 40 m).
+- GitHub Actions is for CI; an interactive desktop is outside their acceptable
+  use policy. Fine for a session, not for daily work.
+- For daily use: rent Apple silicon (Scaleway ~€0.10/h, MacStadium, MacinCloud
+  PAYG, AWS `mac2`) and connect with Remmina/`vncviewer` or
+  `ssh -L 5900:localhost:5900`.

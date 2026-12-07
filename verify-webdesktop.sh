@@ -22,7 +22,9 @@ echo "--- bridge log ---"; tail -12 "$OUT/bridge-tail.txt" 2>/dev/null
 
 [ -z "$URL" ] && { echo "no tunnel"; exit 1; }
 
-TOKEN=$(grep -o 't=[a-f0-9]\{8,\}' "$OUT/../"* 2>/dev/null | head -1)
+TOKEN=$(cat "$OUT/token.txt" 2>/dev/null)
+[ -z "$TOKEN" ] && TOKEN=$(curl -fsS --max-time 30 "$URL/" | grep -o 'const TOKEN = "[^"]*"' | sed 's/.*"\([^"]*\)"/\1/')
+echo "token: ${TOKEN:-<none>}"
 echo "--- live health ---"
 curl -fsS --max-time 25 "$URL/health" || echo "health failed"
 echo

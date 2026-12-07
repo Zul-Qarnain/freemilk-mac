@@ -1,47 +1,67 @@
-# FreeMilk on Linux (real app, remote Mac)
+# Real FreeMilk on Linux
 
-The genuine FreeMilk Mac app cannot execute on x86_64 Linux: every published
-build (2.2.0 → 2.4.0) is a **thin arm64 Mach-O** requiring **macOS 26**, and
-Darling only implements the x86_64 macOS ABI, so there is no emulation that can
-load it. The only way to run the *real* app from a Linux desktop is to run it on
-Apple silicon and stream its screen into a browser.
+The genuine FreeMilk Mac app (2.4.0, build 1179) running on real Apple silicon,
+streamed into a browser on CachyOS — mouse, wheel and keyboard included.
 
-This repo does that for free on GitHub Actions' arm64 macOS 26 runners.
+```
+./freemilk-linux.sh
+```
 
-## What happens on a run
+## Why it is done this way
 
-1. A `macos-26` (Apple silicon) runner boots.
-2. The official DMG is downloaded from FreeMilk's own Sparkle feed, mounted and
-   installed to `/Applications`, quarantine removed.
-3. macOS screen sharing is switched on with a VNC password.
-4. FreeMilk is launched and a screenshot is taken as proof.
-5. `websockify` + `noVNC` serve the Mac's screen, and a Cloudflare quick tunnel
-   exposes it over HTTPS.
-6. The job stays alive for up to ~5h40m.
+FreeMilk ships **only** as a thin **arm64** Mach-O requiring **macOS 26**. Every
+build on their Sparkle feed (2.2.0 → 2.4.0) is arm64-only, so the app cannot
+execute on x86_64 Linux by any emulation route (Darling implements the x86_64
+ABI; QEMU cannot boot Apple Silicon firmware; Rosetta only translates the other
+way). Their API (`api.milq.ai`) also refuses non-app clients with
+`403 This client is not supported` — the gate is Apple DeviceCheck / App Attest,
+not a header, so a hand-written Linux client cannot authenticate.
 
-## Use it
+That leaves one honest option: run the real app on real Apple silicon and stream
+its screen. GitHub's free `macos-26` runners are Apple silicon (VirtualMac2,1)
+with SIP disabled, which is enough.
 
-1. Actions → **FreeMilk on a real Mac** → *Run workflow*.
-2. Open the run, expand **Serve noVNC through Cloudflare**.
-3. Copy the `https://….trycloudflare.com` line and open it in your browser.
-4. Click **Connect**, password `milkshake1`.
-5. Sign in to FreeMilk (Google) inside the remote screen and use it normally.
+## What a session does
 
-## Limits of this route
+1. Boots a `macos-26` runner and installs the official DMG.
+2. Compiles a tiny Swift input injector and grants it Accessibility + Screen
+   Recording by writing the runner's TCC database (possible because SIP is off).
+3. Launches FreeMilk and starts `bridge/server.py`, which streams the screen as
+   MJPEG and forwards pointer/keyboard events into CoreGraphics.
+4. Opens a Cloudflare quick tunnel to that bridge.
+5. Prints the URL in the step summary and keeps the Mac alive for up to ~5h40m.
 
-- Each run is a fresh Mac: projects live only in that session unless you back
-  them up with FreeMilk Drive.
-- GitHub-hosted jobs are capped at 6 hours and are meant for CI. Using them as
-  an interactive desktop is outside GitHub's acceptable use policy and could get
-  the account flagged. Use a paid Mac host for anything regular.
-- macOS 26 + arm64 is mandatory, so the runner label must stay `macos-26`.
+No VNC, no ARD/DH handshake, no third-party client.
 
-## Stable alternative (paid, ~€0.10–1/hour)
+## Files
 
-Same idea, real machine, no policy risk:
+| Path | Purpose |
+|---|---|
+| `.github/workflows/webdesktop.yml` | The runner job that boots the Mac and the bridge |
+| `bridge/server.py` | MJPEG stream + HTTP input endpoint |
+| `bridge/ui.html` | Browser desktop (letterbox-aware pointer mapping, key batching) |
+| `bridge/input.swift` | CoreGraphics injector: pid-targeted keys, AX verification, clipboard paste |
+| `bridge/grant_tcc.sh` | Writes Accessibility / Screen Recording grants |
+| `bridge/keyboard_selftest.sh` | Proves which typing path works on that runner |
+| `freemilk-linux.sh` | One command: dispatch a run, wait, open the desktop |
 
-- Scaleway Apple silicon (M1 Mac mini), MacinCloud pay-as-you-go, MacStadium,
-  or AWS EC2 `mac2`/`mac1` (24h minimum allocation).
-- On the Mac: System Settings → General → Sharing → Screen Sharing, then reach
-  it with `vncviewer`/Remmina from CachyOS, or tunnel it with
-  `ssh -L 5900:localhost:5900 user@mac`.
+## Verified so far
+
+- FreeMilk 2.4.0 renders on the runner (screenshot + live stream).
+- Clicking "Sign in with Google" inside the streamed window opens Safari on
+  `accounts.google.com` — pointer injection works end to end.
+- Accessibility grant reports `accessibility-granted` for the injector.
+- Keyboard events posted to the HID tap are dropped inside the VM; the bridge
+  therefore posts to the frontmost app's pid, verifies the text through the
+  accessibility API, and falls back to System Events if the field did not change.
+
+## Caveats
+
+- **Ephemeral.** The Mac is destroyed when the run ends. Sign in with Google,
+  and keep projects in FreeMilk Drive or your GitHub account.
+- **Policy.** GitHub Actions is meant for CI. Using a runner as an interactive
+  desktop is outside their acceptable use policy; do not make this your daily
+  driver. For that, rent an Apple-silicon Mac (Scaleway ~€0.10/h, MacStadium,
+  MacinCloud PAYG, AWS `mac2`) and connect with Remmina/`vncviewer`.
+- **Allowance.** You still use your own FreeMilk account; the free models and
+  limits are theirs, not something this repo bypasses.

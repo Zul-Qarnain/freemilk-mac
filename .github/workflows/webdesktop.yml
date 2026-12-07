@@ -107,6 +107,7 @@ jobs:
             sleep 2
           done
           printf '%s' "$URL" > /tmp/shots/tunnel-url.txt
+          printf '%s' "$FM_TOKEN" > /tmp/shots/token.txt
           LINK="$URL/?t=$FM_TOKEN"
           {
             echo "## FreeMilk is live"
