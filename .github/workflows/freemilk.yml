@@ -9,7 +9,7 @@ on:
       minutes:
         description: "How long to keep the Mac alive (max 340)"
         required: false
-        default: "90"
+        default: "120"
 
 concurrency:
   group: freemilk-mac
@@ -24,7 +24,6 @@ jobs:
         run: |
           sw_vers
           uname -m
-          system_profiler SPHardwareDataType | head -12
 
       - name: Install FreeMilk
         run: |
@@ -38,14 +37,20 @@ jobs:
           codesign -dv /Applications/FreeMilk.app 2>&1 | head -6 || true
 
       - name: Turn on screen sharing
-        continue-on-error: true
         run: |
           set -x
-          sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
-            -activate -configure -access -on -restart -agent -privs -all \
-            -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw milkshake1 || true
-          sleep 3
-          sudo lsof -nP -iTCP:5900 -sTCP:LISTEN || echo "5900_not_listening"
+          KS=/System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart
+          sudo "$KS" -deactivate -configure -access -off || true
+          sudo "$KS" -configure -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw milkshake1 || true
+          sudo "$KS" -configure -allowAccessFor -allUsers -privs -all || true
+          sudo "$KS" -activate || true
+          sudo launchctl enable system/com.apple.screensharing || true
+          sudo launchctl kickstart -k system/com.apple.screensharing || true
+          sleep 5
+          echo "---- RemoteManagement plist ----"
+          sudo plutil -p /Library/Preferences/com.apple.RemoteManagement.plist || true
+          echo "---- listeners ----"
+          sudo lsof -nP -iTCP:5900 -sTCP:LISTEN || true
 
       - name: Launch FreeMilk
         run: |
@@ -56,16 +61,27 @@ jobs:
           screencapture -x /tmp/shots/freemilk-1.png || true
           pgrep -fl FreeMilk || true
 
+      - name: Probe VNC locally
+        run: |
+          python3 - <<'PY'
+          import socket
+          s = socket.create_connection(("127.0.0.1", 5900), timeout=10)
+          s.settimeout(10)
+          banner = s.recv(12)
+          print("banner:", banner)
+          s.sendall(b"RFB 003.008\n")
+          try:
+              n = s.recv(1)[0]
+              types = s.recv(n)
+              print("security types:", list(types))
+          except Exception as e:
+              print("no security list:", type(e).__name__, e)
+          s.close()
+          PY
+
       - name: Serve noVNC through Cloudflare
         run: |
           set -eux
-          if ! sudo lsof -nP -iTCP:5900 -sTCP:LISTEN >/dev/null 2>&1; then
-            echo "Screen sharing is not listening; starting it again"
-            sudo /System/Library/CoreServices/RemoteManagement/ARDAgent.app/Contents/Resources/kickstart \
-              -activate -configure -access -on -restart -agent -privs -all \
-              -clientopts -setvnclegacy -vnclegacy yes -setvncpw -vncpw milkshake1 || true
-            sleep 5
-          fi
           python3 -m venv /tmp/vnc
           /tmp/vnc/bin/pip -q install websockify
           git clone -q --depth 1 https://github.com/novnc/noVNC /tmp/novnc
@@ -75,27 +91,20 @@ jobs:
           sleep 4
           nohup /tmp/cloudflared tunnel --url http://127.0.0.1:6080 --no-autoupdate >/tmp/cloudflared.log 2>&1 &
           for i in $(seq 1 30); do
-            if grep -qo 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log; then break; fi
+            grep -q 'trycloudflare.com' /tmp/cloudflared.log && break
             sleep 2
           done
           URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log | head -1)
-          LISTEN=$(sudo lsof -nP -iTCP:5900 -sTCP:LISTEN | tail -1 || true)
-          echo "================ OPEN THIS IN YOUR BROWSER ================"
-          echo "$URL/vnc.html?autoconnect=1&resize=remote&password=milkshake1"
-          echo "VNC password: milkshake1"
-          echo "5900: $LISTEN"
-          echo "=========================================================="
+          LINK="$URL/vnc.html?autoconnect=1&resize=remote&password=milkshake1"
+          echo "OPEN: $LINK"
           {
             echo "## FreeMilk is running"
             echo ""
-            echo "Open: $URL/vnc.html?autoconnect=1&resize=remote&password=milkshake1"
+            echo "Open: $LINK"
             echo ""
-            echo "Password: \`milkshake1\` (if asked)"
-            echo ""
-            echo "Screen sharing: $LISTEN"
+            echo "Password: \`milkshake1\`"
           } >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "$URL" > /tmp/shots/tunnel-url.txt
-          cat /tmp/cloudflared.log | tail -20
           screencapture -x /tmp/shots/freemilk-2.png || true
 
       - name: Upload screenshots
@@ -108,5 +117,5 @@ jobs:
 
       - name: Keep the Mac alive
         run: |
-          echo "Session alive. Stop this run in the Actions tab to end it."
+          echo "Session alive. Cancel this run in the Actions tab to end it."
           sleep 20400
