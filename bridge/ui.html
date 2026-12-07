@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>FreeMilk</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #0b0b0f; overflow: hidden;
+    font: 13px/1.4 -apple-system, "Segoe UI", system-ui, sans-serif; color: #ddd; }
+  #stage { position: fixed; inset: 0; display: grid; place-items: center; }
+  #screen { display: block; max-width: 100%; max-height: 100%; width: auto; height: auto;
+    image-rendering: auto; cursor: default; outline: none;
+    box-shadow: 0 0 0 1px #23232c, 0 24px 80px #0008; }
+  #bar { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%);
+    display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-radius: 12px;
+    background: #15151bcc; border: 1px solid #26262f; backdrop-filter: blur(12px);
+    font-size: 12px; opacity: .25; transition: opacity .2s; z-index: 10; }
+  #bar:hover, #bar.show { opacity: 1; }
+  #bar button { background: #22222b; color: #ccc; border: 1px solid #2f2f3a;
+    border-radius: 8px; padding: 5px 10px; font: inherit; cursor: pointer; }
+  #bar button:hover { background: #2c2c38; color: #fff; }
+  #bar .dot { width: 8px; height: 8px; border-radius: 50%; background: #e05252; }
+  #bar .dot.on { background: #4ec97a; }
+  #hint { position: fixed; inset: 0; display: grid; place-items: center; z-index: 20;
+    background: #0b0b0fee; text-align: center; padding: 24px; }
+  #hint h1 { font-size: 18px; font-weight: 600; margin: 0 0 8px; }
+  #hint p { margin: 0; color: #8b8b99; max-width: 420px; }
+  #hint button { margin-top: 18px; background: #e8e8ef; color: #12121a; border: 0;
+    border-radius: 10px; padding: 10px 20px; font: inherit; font-weight: 600; cursor: pointer; }
+  #kbd { position: fixed; left: 0; top: 0; width: 1px; height: 1px; opacity: 0; }
+</style>
+</head>
+<body>
+<div id="stage"><img id="screen" alt="FreeMilk" draggable="false"></div>
+<textarea id="kbd" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+
+<div id="hint">
+  <div>
+    <h1>FreeMilk on a real Mac</h1>
+    <p>The genuine app, running on Apple silicon. Click below, then use it exactly as you would locally —
+       mouse, wheel, and keyboard all reach the Mac.</p>
+    <button id="go">Connect</button>
+  </div>
+</div>
+
+<div id="bar">
+  <span class="dot" id="dot"></span>
+  <span id="status">connecting…</span>
+  <button id="keys" title="Send keyboard to the Mac">⌨ Keyboard</button>
+  <button id="fit" title="Toggle 1:1 pixels">1:1</button>
+  <button id="fs" title="Fullscreen">⛶</button>
+</div>
+
+<script>
+const TOKEN = "__TOKEN__";
+const img = document.getElementById('screen');
+const kbd = document.getElementById('kbd');
+const dot = document.getElementById('dot');
+const statusEl = document.getElementById('status');
+const hint = document.getElementById('hint');
+
+img.src = '/stream?t=' + encodeURIComponent(TOKEN) + '&x=' + Date.now();
+img.onload = () => { dot.classList.add('on'); statusEl.textContent = 'live'; };
+img.onerror = () => { dot.classList.remove('on'); statusEl.textContent = 'reconnecting…';
+  setTimeout(() => { img.src = '/stream?t=' + encodeURIComponent(TOKEN) + '&x=' + Date.now(); }, 1500); };
+
+function send(ev) {
+  fetch('/input', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Token': TOKEN },
+    body: JSON.stringify(ev),
+    keepalive: true
+  }).catch(() => {});
+}
+
+// Map a pointer position over the letterboxed image to 0..1 of the Mac screen.
+function norm(e) {
+  const r = img.getBoundingClientRect();
+  return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+}
+
+let hovering = false, pending = null, lastSent = 0;
+function moveThrottled(e) {
+  const p = norm(e);
+  const now = performance.now();
+  pending = p;
+  if (now - lastSent < 28) return;
+  lastSent = now;
+  send({ t: dragging ? 'drag' : 'move', x: p.x, y: p.y });
+}
+setInterval(() => {
+  if (pending && performance.now() - lastSent > 40) {
+    lastSent = performance.now();
+    send({ t: dragging ? 'drag' : 'move', x: pending.x, y: pending.y });
+    pending = null;
+  }
+}, 50);
+
+let dragging = false;
+img.addEventListener('pointerenter', () => { hovering = true; });
+img.addEventListener('pointerleave', () => { hovering = false; });
+img.addEventListener('pointermove', (e) => { if (hovering) moveThrottled(e); });
+img.addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  img.setPointerCapture(e.pointerId);
+  const p = norm(e);
+  dragging = true;
+  send({ t: 'down', x: p.x, y: p.y, b: e.button === 2 ? 2 : 0 });
+});
+img.addEventListener('pointerup', (e) => {
+  const p = norm(e);
+  dragging = false;
+  send({ t: 'up', x: p.x, y: p.y, b: e.button === 2 ? 2 : 0 });
+});
+img.addEventListener('contextmenu', (e) => e.preventDefault());
+img.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  send({ t: 'scroll', dy: Math.round(-e.deltaY) });
+}, { passive: false });
+img.addEventListener('dblclick', (e) => {
+  const p = norm(e);
+  send({ t: 'click', x: p.x, y: p.y, b: 0 });
+  setTimeout(() => send({ t: 'click', x: p.x, y: p.y, b: 0 }), 90);
+});
+
+// Keyboard: printable characters go as unicode text; shortcuts as virtual key codes.
+const SPECIAL = {
+  Enter: 36, Tab: 48, Backspace: 51, Escape: 53, Delete: 117,
+  ArrowLeft: 123, ArrowRight: 124, ArrowDown: 125, ArrowUp: 126,
+  Home: 115, End: 119, PageUp: 116, PageDown: 121, ' ': 49,
+  F1: 122, F2: 120, F3: 99, F4: 118, F5: 96, F6: 97, F7: 98, F8: 100,
+  F9: 101, F10: 109, F11: 103, F12: 111
+};
+const CMD = 1 << 20, SHIFT = 1 << 17, ALT = 1 << 19, CTRL = 1 << 18;
+
+function focusKeys() { kbd.focus({ preventScroll: true }); }
+
+kbd.addEventListener('keydown', (e) => {
+  let flags = 0;
+  if (e.metaKey) flags |= CMD;
+  if (e.shiftKey) flags |= SHIFT;
+  if (e.altKey) flags |= ALT;
+  if (e.ctrlKey) flags |= CTRL;
+
+  if (e.key === 'Meta' || e.key === 'Control' || e.key === 'Alt' || e.key === 'Shift') return;
+
+  if (SPECIAL[e.key] !== undefined) {
+    e.preventDefault();
+    send({ t: 'key', code: SPECIAL[e.key], flags });
+    return;
+  }
+  if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    e.preventDefault();
+    send({ t: 'text', s: e.key });
+    return;
+  }
+  if (e.key.length === 1) {
+    // shortcut with a printable key: map letters/digits to ANSI codes
+    const k = e.key.toLowerCase();
+    const codes = { a:0,b:11,c:8,d:2,e:14,f:3,g:5,h:4,i:34,j:38,k:40,l:37,m:46,
+      n:45,o:31,p:35,q:12,r:15,s:1,t:17,u:32,v:9,w:13,x:7,y:16,z:6,
+      '0':29,'1':18,'2':19,'3':20,'4':21,'5':23,'6':22,'7':26,'8':28,'9':25,
+      '-':27,'=':24,'[':33,']':30,'\\':42,';':41,"'":39,',':43,'.':47,'/':44,'`':50 };
+    if (codes[k] !== undefined) { e.preventDefault(); send({ t: 'key', code: codes[k], flags }); }
+  }
+});
+kbd.addEventListener('input', () => { kbd.value = ''; });
+
+img.addEventListener('pointerdown', focusKeys);
+document.getElementById('keys').onclick = focusKeys;
+document.getElementById('go').onclick = () => { hint.style.display = 'none'; focusKeys(); };
+document.getElementById('fit').onclick = () => {
+  const on = img.style.maxWidth === 'none';
+  img.style.maxWidth = on ? '100%' : 'none';
+  img.style.maxHeight = on ? '100%' : 'none';
+  document.getElementById('fit').textContent = on ? '1:1' : 'Fit';
+};
+document.getElementById('fs').onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen();
+};
+document.addEventListener('mousemove', () => document.getElementById('bar').classList.add('show'));
+setTimeout(() => document.getElementById('bar').classList.remove('show'), 2600);
+</script>
+</body>
+</html>

@@ -1,0 +1,139 @@
+name: FreeMilk web desktop
+
+# Runs the genuine FreeMilk macOS app on a free arm64 macOS 26 runner and turns
+# its screen into a browser-usable desktop (MJPEG stream + injected mouse and
+# keyboard), so it can be driven from CachyOS without any VNC/ARD handshake.
+
+on:
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: "Keep the Mac alive for N minutes (max 340)"
+        required: false
+        default: "120"
+
+concurrency:
+  group: freemilk-web
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    runs-on: macos-26
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Prepare
+        run: |
+          set -eux
+          mkdir -p /tmp/shots
+          date -u > /tmp/shots/started.txt
+          sw_vers >> /tmp/shots/started.txt
+          uname -m >> /tmp/shots/started.txt
+          csrutil status >> /tmp/shots/started.txt 2>&1 || true
+
+      - name: Install FreeMilk
+        run: |
+          set -eux
+          curl -fL --retry 3 --retry-delay 2 -o /tmp/FreeMilk.dmg \
+            https://freemilk-mac-updates-682587638607.us-west1.run.app/mac/FreeMilk_2_4_0_1179.dmg
+          hdiutil attach /tmp/FreeMilk.dmg -nobrowse -quiet
+          cp -R /Volumes/FreeMilk/FreeMilk.app /Applications/
+          hdiutil detach /Volumes/FreeMilk -quiet || true
+          xattr -dr com.apple.quarantine /Applications/FreeMilk.app || true
+          ls -la /Applications/FreeMilk.app/Contents/MacOS/
+
+      - name: Build input helper
+        run: |
+          set -eux
+          swiftc -O bridge/input.swift -o /tmp/fminput
+          /tmp/fminput trusted > /tmp/shots/trusted-before.txt 2>&1 || true
+          cat /tmp/shots/trusted-before.txt
+
+      - name: Grant screen capture and accessibility
+        run: |
+          set -ux
+          sudo bash bridge/grant_tcc.sh /tmp/fminput
+          sudo bash bridge/grant_tcc.sh /usr/sbin/screencapture || true
+          sudo bash bridge/grant_tcc.sh /usr/bin/python3 || true
+          sudo killall tccd 2>/dev/null || true
+          sleep 3
+          /tmp/fminput trusted > /tmp/shots/trusted-after.txt 2>&1 || true
+          cat /tmp/shots/trusted-after.txt
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" \
+            "select service,client,auth_value from access where client like '%fminput%';" \
+            >> /tmp/shots/trusted-after.txt 2>&1 || true
+
+      - name: Launch FreeMilk
+        run: |
+          caffeinate -dimsu &
+          open -a /Applications/FreeMilk.app
+          sleep 25
+          osascript -e 'tell application "FreeMilk" to activate' || true
+          sleep 3
+          screencapture -x /tmp/shots/freemilk-1.png || true
+          pgrep -fl FreeMilk || true
+
+      - name: Start the web desktop
+        run: |
+          set -eux
+          export FM_TOKEN=$(openssl rand -hex 10)
+          echo "FM_TOKEN=$FM_TOKEN" >> "$GITHUB_ENV"
+          nohup python3 bridge/server.py > /tmp/shots/bridge.log 2>&1 &
+          for i in $(seq 1 40); do
+            if curl -fsS "http://127.0.0.1:8080/health" -o /tmp/shots/health.json 2>/dev/null; then break; fi
+            sleep 2
+          done
+          cat /tmp/shots/health.json || true
+          curl -fsS "http://127.0.0.1:8080/stream?t=$FM_TOKEN" --max-time 8 -o /tmp/shots/frame0.jpg || true
+          ls -la /tmp/shots
+
+      - name: Expose over a public tunnel
+        run: |
+          set -eux
+          curl -fsSL -o /tmp/cf.tgz \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-arm64.tgz
+          tar -xzf /tmp/cf.tgz -C /tmp
+          nohup /tmp/cloudflared tunnel --url http://127.0.0.1:8080 --no-autoupdate \
+            > /tmp/shots/cloudflared.log 2>&1 &
+          URL=""
+          for i in $(seq 1 45); do
+            URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/shots/cloudflared.log | head -1 || true)
+            [ -n "$URL" ] && break
+            sleep 2
+          done
+          printf '%s' "$URL" > /tmp/shots/tunnel-url.txt
+          LINK="$URL/?t=$FM_TOKEN"
+          {
+            echo "## FreeMilk is live"
+            echo ""
+            echo "[Open the FreeMilk desktop]($LINK)"
+            echo ""
+            echo "Token: \`$FM_TOKEN\`"
+            echo ""
+            echo "View-only fallback frame: see artifact \`freemilk-webdesktop\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "OPEN: $LINK"
+          curl -fsS --max-time 20 "$URL/health" || true
+
+      - name: Collect diagnostics
+        if: always()
+        run: |
+          sudo lsof -nP -iTCP:5900 -sTCP:LISTEN > /tmp/shots/vnc5900.txt 2>&1 || true
+          tail -40 /tmp/shots/cloudflared.log > /tmp/shots/cloudflared-tail.txt 2>&1 || true
+          tail -60 /tmp/shots/bridge.log > /tmp/shots/bridge-tail.txt 2>&1 || true
+          screencapture -x /tmp/shots/freemilk-2.png || true
+          ls -la /tmp/shots
+
+      - name: Upload screen and logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: freemilk-webdesktop
+          path: /tmp/shots/*
+          if-no-files-found: warn
+
+      - name: Keep the Mac alive
+        run: |
+          echo "Session alive. Cancel this run in the Actions tab to stop it."
+          sleep 20400
