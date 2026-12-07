@@ -78,10 +78,23 @@ jobs:
             if grep -qo 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log; then break; fi
             sleep 2
           done
+          URL=$(grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log | head -1)
+          LISTEN=$(sudo lsof -nP -iTCP:5900 -sTCP:LISTEN | tail -1 || true)
           echo "================ OPEN THIS IN YOUR BROWSER ================"
-          grep -o 'https://[a-z0-9-]*\.trycloudflare\.com' /tmp/cloudflared.log | head -1
+          echo "$URL/vnc.html?autoconnect=1&resize=remote&password=milkshake1"
           echo "VNC password: milkshake1"
+          echo "5900: $LISTEN"
           echo "=========================================================="
+          {
+            echo "## FreeMilk is running"
+            echo ""
+            echo "Open: $URL/vnc.html?autoconnect=1&resize=remote&password=milkshake1"
+            echo ""
+            echo "Password: \`milkshake1\` (if asked)"
+            echo ""
+            echo "Screen sharing: $LISTEN"
+          } >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "$URL" > /tmp/shots/tunnel-url.txt
           cat /tmp/cloudflared.log | tail -20
           screencapture -x /tmp/shots/freemilk-2.png || true
 
@@ -90,7 +103,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: freemilk-screenshots
-          path: /tmp/shots/*.png
+          path: /tmp/shots/*
           if-no-files-found: warn
 
       - name: Keep the Mac alive
