@@ -55,6 +55,7 @@ jobs:
           set -ux
           sudo bash bridge/grant_tcc.sh /tmp/fminput
           sudo bash bridge/grant_tcc.sh /usr/sbin/screencapture || true
+          sudo bash bridge/grant_tcc.sh /usr/bin/osascript || true
           sudo bash bridge/grant_tcc.sh /usr/bin/python3 || true
           sudo killall tccd 2>/dev/null || true
           sleep 3
@@ -87,6 +88,9 @@ jobs:
           cat /tmp/shots/health.json || true
           curl -fsS "http://127.0.0.1:8080/stream?t=$FM_TOKEN" --max-time 8 -o /tmp/shots/frame0.jpg || true
           ls -la /tmp/shots
+
+      - name: Keyboard self-test
+        run: bash bridge/keyboard_selftest.sh || true
 
       - name: Expose over a public tunnel
         run: |

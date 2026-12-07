@@ -137,6 +137,20 @@ const CMD = 1 << 20, SHIFT = 1 << 17, ALT = 1 << 19, CTRL = 1 << 18;
 
 function focusKeys() { kbd.focus({ preventScroll: true }); }
 
+// Batch printable characters so one round-trip types a chunk instead of a char.
+let buf = '', flushTimer = null;
+function flushText() {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  if (!buf) return;
+  const s = buf; buf = '';
+  send({ t: 'text', s });
+}
+function queueChar(ch) {
+  buf += ch;
+  if (flushTimer) clearTimeout(flushTimer);
+  flushTimer = setTimeout(flushText, 90);
+}
+
 kbd.addEventListener('keydown', (e) => {
   let flags = 0;
   if (e.metaKey) flags |= CMD;
@@ -148,15 +162,17 @@ kbd.addEventListener('keydown', (e) => {
 
   if (SPECIAL[e.key] !== undefined) {
     e.preventDefault();
+    flushText();
     send({ t: 'key', code: SPECIAL[e.key], flags });
     return;
   }
   if (e.key.length === 1 && !e.metaKey && !e.ctrlKey && !e.altKey) {
     e.preventDefault();
-    send({ t: 'text', s: e.key });
+    queueChar(e.key);
     return;
   }
   if (e.key.length === 1) {
+    flushText();
     // shortcut with a printable key: map letters/digits to ANSI codes
     const k = e.key.toLowerCase();
     const codes = { a:0,b:11,c:8,d:2,e:14,f:3,g:5,h:4,i:34,j:38,k:40,l:37,m:46,
@@ -167,6 +183,7 @@ kbd.addEventListener('keydown', (e) => {
   }
 });
 kbd.addEventListener('input', () => { kbd.value = ''; });
+kbd.addEventListener('blur', flushText);
 
 img.addEventListener('pointerdown', focusKeys);
 document.getElementById('keys').onclick = focusKeys;

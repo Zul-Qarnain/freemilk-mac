@@ -144,6 +144,38 @@ def inject(args):
         log("inject failed:", e)
 
 
+def inject_wait(args, timeout=8):
+    try:
+        p = subprocess.run([HELPER] + [str(x) for x in args],
+                           capture_output=True, text=True, timeout=timeout)
+        return (p.stdout or "").strip(), (p.stderr or "").strip()
+    except Exception as e:
+        log("inject_wait failed:", e)
+        return "", str(e)
+
+
+def osa_keystroke(s):
+    """Fallback typing through System Events, which has its own TCC identity."""
+    script = 'tell application "System Events" to keystroke "%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
+    try:
+        subprocess.run(["osascript", "-e", script], capture_output=True, timeout=20)
+    except Exception as e:
+        log("osascript keystroke failed:", e)
+
+
+def type_text(s):
+    out, _ = inject_wait(["type", s])
+    if out != "typed":
+        log("helper type:", out or "(no output)")
+        osa_keystroke(s)
+
+
+def paste_text(s):
+    out, _ = inject_wait(["paste", s])
+    if out != "pasted":
+        osa_keystroke(s)
+
+
 def handle_input(ev):
     """Translate a browser event into an fminput command."""
     w, h = SCREEN
@@ -163,10 +195,14 @@ def handle_input(ev):
     elif kind == "key":
         inject(["key", int(ev.get("code", 0)), int(ev.get("flags", 0))])
     elif kind == "text":
-        inject(["text", str(ev.get("s", ""))])
+        type_text(str(ev.get("s", "")))
+    elif kind == "paste":
+        paste_text(str(ev.get("s", "")))
     elif kind == "activate":
-        subprocess.Popen(["osascript", "-e", 'tell application "FreeMilk" to activate'],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out, _ = inject_wait(["activate"])
+        if out != "activated":
+            subprocess.Popen(["open", "-a", "/Applications/FreeMilk.app"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 class Handler(BaseHTTPRequestHandler):
